@@ -406,8 +406,14 @@ export function homeMounts(
 /** Where the extra home entries appear inside the sandbox, below the private home. */
 export const HOME_MIRROR = "/run/pi-home";
 
-/** A writable temp directory for the inner tools. A read-only scope can bind `/tmp`. */
-export const SANDBOX_TEMP_DIR = "/run/pi-home/tmp";
+/**
+ * A writable temp directory for the inner tools. A read-only scope can bind `/tmp`.
+ *
+ * It sits beside `HOME`, never below it. A tool that lists `$HOME` expects only the
+ * host entries that the launcher mounts there, and a temporary directory of its own
+ * would look like host content that leaked into the sandbox.
+ */
+export const SANDBOX_TEMP_DIR = "/run/pi-tmp";
 
 /** The agent-directory entries that exist on the host. A missing entry is skipped. */
 export function agentDirectoryMounts(
@@ -535,6 +541,8 @@ export function buildIsolatedLaunch(
 	// A sibling module that resolves inside the package would otherwise be missing whenever
 	// only the relay file is placed.
 	const modelRelaySupport = canonical(fileURLToPath(new URL("./relay-identity.ts", import.meta.url)));
+	// The permission explanation comes from the same module that the host gate uses.
+	const modelRelayReason = canonical(fileURLToPath(new URL("./reason.ts", import.meta.url)));
 	const inventory = canonical(fileURLToPath(new URL("./inner-inventory.ts", import.meta.url)));
 	const workdir = canonical(resolve(options.cwd));
 	const extensions = options.extensions.map((path) => {
@@ -586,7 +594,7 @@ export function buildIsolatedLaunch(
 	for (const path of extensions.filter(path => !isBuiltinExtensionSource(path))) addMount(extensionRoot(path, exists), false);
 	// The programs and their bin directories. A shell inside the sandbox must find them in
 	// PATH, for example when a tool starts `node` itself.
-	for (const path of [node, dirname(node), pi, dirname(pi), relay, inventory, modelRelay, modelRelaySupport]) addMount(path, false);
+	for (const path of [node, dirname(node), pi, dirname(pi), relay, inventory, modelRelay, modelRelaySupport, modelRelayReason]) addMount(path, false);
 	// A run launched inside the sandbox must land in the host's own run directory, or the
 	// host fleet cannot list, steer, or clean it up. The path is a data directory that the
 	// inner Pi owns, so it stays writable even when the filesystem layer is read-only.
@@ -723,7 +731,7 @@ export function buildIsolatedLaunch(
 	if (restricted) args.push("--tmpfs", "/proc/sys/kernel/random");
 
 	// A mount point must exist inside the sandbox before a bind targets it.
-	const created = new Set([...reserved, "/tmp/home"]);
+	const created = new Set([...reserved, "/tmp/home", SANDBOX_TEMP_DIR]);
 	// A bind below another mount cannot land on a host symlink, which the parent mount
 	// shows unchanged. `bindableMounts` resolves that case before the args are written.
 	const binds = restricted ? bindableMounts(mounts, dependencies.readLink, canonical) : [];

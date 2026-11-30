@@ -11,9 +11,10 @@ import { reportPrompts, suppressPrompts } from "./notify.ts";
 import { openPermissions } from "./ui.ts";
 import { statusLine } from "./status.ts";
 import { isExempt, layerKey, layersActive, ownPaths } from "./layers.ts";
-import { attachRegistryAdapter, concise, extensionSources, unavailable, canonicalSource, hasInnerRegistration } from "./forwarding.ts";
+import { attachRegistryAdapter, concise, diagnosis, extensionSources, unavailable, canonicalSource, hasInnerRegistration } from "./forwarding.ts";
 import { RELAY_MODEL, RELAY_PROVIDER } from "./relay-identity.ts";
 import { subagentsRunRoot } from "./subagents-root.ts";
+import { failedExtension } from "./failure.ts";
 import { linkSandboxSession, sandboxSessionId, unlinkSandboxSessions } from "./subagents-session.ts";
 import { resolveRelayTarget } from "./relay-target.ts";
 import { registerPermissionsTool } from "./tool.ts";
@@ -116,6 +117,18 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 		return [...shadows.values()];
 	}
 
+	/**
+	 * True when the inner Pi failed to load this exact extension. The reported message
+	 * rewrites the loader line, so the name comes from the raw stderr that the launch kept.
+	 */
+	function namesFailedExtension(error: unknown, path: string): boolean {
+		const diagnostics = (error as { diagnostics?: unknown })?.diagnostics;
+		if (typeof diagnostics === "string") return failedExtension(diagnostics) === path;
+		// A failure that predates the raw channel still quotes the loader line itself.
+		const message = error instanceof Error ? error.message : String(error);
+		return message.includes(`Failed to load extension "${path}":`);
+	}
+
 	async function stopRunner(): Promise<void> {
 		const current = runner;
 		runner = undefined;
@@ -212,15 +225,15 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 						});
 						break;
 					} catch (error) {
-						const message = error instanceof Error ? error.message : String(error);
-						const failed = paths.find(path => message.includes(`Failed to load extension "${path}":`));
-						if (!failed) throw error;
+						// Retry needs the extension that the inner Pi named, and the reported message
+						// rewrites the loader line, so the name comes from the raw stderr of the launch.
+						const failed = paths.find(path => namesFailedExtension(error, path));
 						if (!retried.has(failed)) {
 							retried.add(failed);
 							continue;
 						}
 						paths = paths.filter(path => path !== failed);
-						ctx.ui.notify(`Sandbox extension unavailable: ${failed}. ${concise(error)} Fix its load error and reload Pi, or explicitly exempt its tools under Unsandboxed tools.`, "warning");
+						ctx.ui.notify(`Sandbox extension unavailable: ${failed}. ${diagnosis(error, 300)} Fix its load error and reload Pi, or explicitly exempt its tools under Unsandboxed tools.`, "warning");
 					}
 				}
 				// The layers can change while the process starts.
@@ -266,7 +279,7 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 			} catch (error) {
 				await stopRunner();
 				status("unavailable");
-				ctx.ui.notify(`The isolated executor is unavailable: ${concise(error)}`, "error");
+				ctx.ui.notify(`The isolated executor is unavailable: ${diagnosis(error)}`, "error");
 			} finally {
 				starting = undefined;
 			}
@@ -295,7 +308,7 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 			linkSandboxSession(ctx.sessionManager);
 			active = await ensureRunner(ctx, { ...store.get().sandboxes });
 		}
-		catch (error) { throw new Error(`Sandbox startup failed: ${concise(error)}`); }
+		catch (error) { throw new Error(diagnosis(error)); }
 		if (!active) throw new Error("The isolated executor is unavailable. Fix the reported startup error and retry.");
 		if (!available.has(name)) throw new Error(unavailable(name));
 		try {
@@ -303,7 +316,7 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 			return { ...(response.result as any), isError: response.isError };
 		} catch (error) {
 			await stopRunner();
-			throw new Error(`Sandbox call failed: ${concise(error)}`);
+			throw new Error(diagnosis(error));
 		}
 	}
 
@@ -413,7 +426,7 @@ export function install(pi: ExtensionAPI, options: IsolatedOptions): void {
 		try { await ensureRunner(ctx, { ...store.get().sandboxes }); }
 		catch (error) {
 			status("unavailable");
-			ctx.ui.notify(`The isolated executor is unavailable: ${concise(error)}`, "error");
+			ctx.ui.notify(`The isolated executor is unavailable: ${diagnosis(error)}`, "error");
 		}
 	}
 

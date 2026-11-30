@@ -1,4 +1,5 @@
 import { handleModelRelay } from "./model-relay.ts";
+import { describeInnerFailure } from "./failure.ts";
 import type { FilesystemMode } from "./types.ts";
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -49,6 +50,8 @@ export class IsolatedRunner {
 	private server: Server;
 	private directory?: string;
 	private stderr = "";
+	/** The raw stderr tail of the inner Pi. A caller reads it to name the fault itself. */
+	diagnostics(): string { return this.stderr; }
 	private closed = false;
 	private options: IsolatedRunnerOptions;
 	private constructor(options: IsolatedRunnerOptions) {
@@ -84,7 +87,10 @@ export class IsolatedRunner {
 			const skipped = await runner.launch();
 			return { runner, tools: await runner.bridge.discover(), skipped };
 		} catch (error) {
+			// The raw stderr is the only place that names the extension to drop and retry.
+			const diagnostics = runner.diagnostics();
 			await runner.close();
+			if (error instanceof Error && diagnostics) Object.defineProperty(error, "diagnostics", { value: diagnostics, enumerable: false });
 			throw error;
 		}
 	}
@@ -108,14 +114,16 @@ export class IsolatedRunner {
 		const child = spawn(plan.command, plan.args, { cwd: this.options.cwd, env: plan.env, stdio: "pipe" });
 		this.child = child;
 		child.stdout.on("data", (chunk: Buffer) => this.bridge.feed(chunk));
-		child.stdout.on("end", () => this.bridge.fail(new Error(`Inner Pi closed its output. ${this.stderr}`)));
+		// The cause is read from the whole stderr tail, not from its first line: an extension
+		// warning usually comes first, and the diagnostic that matters comes after it.
+		child.stdout.on("end", () => this.bridge.fail(new Error(describeInnerFailure(this.stderr, "output closed"))));
 		child.stderr.on("data", (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString("utf8")).slice(-8192); });
 		// A write to a child that already exited reports EPIPE on the stream. The exit handler
 		// reports the real cause, so the stream error only needs a listener.
-		child.stdin.on("error", (error) => { this.bridge.fail(new Error(`Inner Pi input failed: ${error.message}. ${this.stderr}`)); });
+		child.stdin.on("error", (error) => { this.bridge.fail(new Error(describeInnerFailure(this.stderr, `input failed: ${error.message}`))); });
 		child.on("error", (error) => this.bridge.fail(error));
 		child.on("exit", (code, signal) => {
-			this.bridge.fail(new Error(`Inner Pi exited (${signal ?? code}). ${this.stderr}`));
+			this.bridge.fail(new Error(describeInnerFailure(this.stderr, signal ? `signal ${signal}` : `exit code ${code}`)));
 		});
 		return plan.skipped;
 	}

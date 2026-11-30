@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachRegistryAdapter, concise, extensionRoot, extensionSources, hasInnerRegistration, unavailable } from "./forwarding.ts";
+import { attachRegistryAdapter, concise, diagnosis, extensionRoot, extensionSources, hasInnerRegistration, unavailable } from "./forwarding.ts";
 
 test("extension discovery deduplicates sources and excludes private and synthetic tools", () => {
 	const tools = ["/foreign/ext.ts", "/foreign/ext.ts", "/own/index.ts", "<sdk:test>", "builtin:mcp"].map(path => ({ sourceInfo: { path } }));
@@ -36,6 +36,31 @@ test("diagnostics omit stack lines and require an explicit exemption", () => {
 	assert.match(unavailable("foreign"), /explicitly.*Unsandboxed/);
 });
 
+
+test("a diagnosis keeps the sentence that names the cause instead of clipping it", () => {
+	// The cause sentence is longer than the one-line limit, and the advice comes after it.
+	const long = "The inner Pi could not load the extension /pkg/src/inner-model.ts: a module it imports (./reason.ts) is not present inside the sandbox. "
+		+ "The sandbox mounts each runtime file separately, so this is a launcher fault in pi-toolset-permissions and not a permission denial. "
+		+ "No tool call was refused and no work was lost.";
+	assert.ok(concise(new Error(long)).length <= 240);
+	const report = diagnosis(new Error(long));
+	assert.ok(report.length > 240, "a diagnosis is allowed to be longer than a one-line notice");
+	assert.match(report, /\.\/reason\.ts/u);
+	assert.match(report, /not a permission denial/u);
+	// The first sentence always survives, even when the rest has to be dropped.
+	for (const limit of [120, 200, 400]) {
+		const clipped = diagnosis(new Error(long), limit);
+		assert.match(clipped, /reason\.ts/u, `limit ${limit}`);
+		assert.ok(clipped.length <= limit + 3, `limit ${limit} overshot: ${clipped.length}`);
+	}
+});
+
+test("a diagnosis collapses line breaks and control bytes into one line", () => {
+	const report = diagnosis(new Error("First line\n  second line\u0007"));
+	// No line break survives, so a caller that keeps one line still gets the whole report.
+	assert.equal(report.includes("\n"), false);
+	assert.match(report, /^First line second line/u);
+});
 
 test("builtin extension discovery uses exact sources, not tool names", () => {
 	const tools = [

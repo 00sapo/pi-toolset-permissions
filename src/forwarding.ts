@@ -31,6 +31,20 @@ export function concise(error: unknown): string {
 	return String(error instanceof Error ? error.message : error).split(/[\r\n]/)[0].replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 240);
 }
 
+/**
+ * A failure report for the caller: the whole first sentence, then as much of the advice as
+ * fits. `concise` keeps only the first line and clips it, which is right for a one-line
+ * notice and wrong for a diagnosis, because the sentence that names the cause is longer
+ * than the limit and the advice that follows is what makes it actionable.
+ */
+export function diagnosis(error: unknown, limit = 600): string {
+	const text = String(error instanceof Error ? error.message : error).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").replace(/\s*\n\s*/g, " ").trim();
+	if (text.length <= limit) return text;
+	// Prefer a sentence boundary, so a truncated report never stops mid-word.
+	const sentence = text.slice(0, limit).match(/^[\s\S]*[.!?](?=\s|$)/u)?.[0];
+	return `${(sentence ?? text.slice(0, limit - 3)).trimEnd()}...`;
+}
+
 export function unavailable(name: string): string {
 	return `Sandbox tool ${name} is unavailable. Reload Pi after fixing the extension, or explicitly add an exact-name pattern under Unsandboxed tools.`;
 }

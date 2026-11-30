@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { hostname } from "node:os";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST_NAME, HOME_AGENT_DIR, HOME_MIRROR, SANDBOX_TEMP_DIR, accountFiles, bindableMounts, buildIsolatedLaunch, crossesLink, homeMounts, parentDirectories, systemMounts } from "./isolated-launcher.ts";
 
 const options = {
@@ -25,6 +26,7 @@ const dependencies = {
 const relay = fileURLToPath(new URL("./inner-relay.mjs", import.meta.url));
 const modelRelay = fileURLToPath(new URL("./inner-model.ts", import.meta.url));
 const modelRelaySupport = fileURLToPath(new URL("./relay-identity.ts", import.meta.url));
+const modelRelayReason = fileURLToPath(new URL("./reason.ts", import.meta.url));
 const inventory = fileURLToPath(new URL("./inner-inventory.ts", import.meta.url));
 const sandboxSocket = "/run/pi-bridge/model.sock";
 
@@ -54,7 +56,7 @@ test("home, credentials, and other users stay out of the sandbox", () => {
 	const { args } = buildIsolatedLaunch(options, dependencies);
 	// The relay file and the project are code and work data, and a project usually sits
 	// below /home. Every other path in that tree must stay out of the sandbox.
-	const allowed = new Set([relay, inventory, modelRelay, modelRelaySupport, "/workspace/project", "/workspace/project/extension one.ts", "/usr/bin", "/opt/pi/bin"]);
+	const allowed = new Set([relay, inventory, modelRelay, modelRelaySupport, modelRelayReason, "/workspace/project", "/workspace/project/extension one.ts", "/usr/bin", "/opt/pi/bin"]);
 	for (const hidden of ["/home", "/root", "/mnt", "/media", "/srv", "/var"]) {
 		for (const bind of mounts(args)) {
 			if (allowed.has(bind.source)) continue;
@@ -71,9 +73,42 @@ test("only the system directories, the executables, the project, and the extensi
 	const { args } = buildIsolatedLaunch(options, dependencies);
 	assert.deepEqual(mounts(args).map((bind) => bind.source).sort(), [
 		"/etc/nsswitch.conf", "/etc/ssl/certs", "/opt/extensions", "/opt/pi/bin", "/opt/pi/bin/pi", "/usr", "/usr/bin",
-		"/usr/bin/node", relay, inventory, modelRelay, modelRelaySupport, "/workspace/project", options.socketPath,
+		"/usr/bin/node", relay, inventory, modelRelay, modelRelaySupport, modelRelayReason, "/workspace/project", options.socketPath,
 	].sort());
 });
+
+// The relay is mounted one file at a time, so a relative import that no mount covers
+// fails inside the sandbox at the first load. That failure is not a permission error: it
+// stops the whole inner Pi. `inner-model.ts` gained `./reason.ts` and the launcher kept
+// mounting only `./relay-identity.ts`, so every sandbox launch died here, and detached
+// subagents died silently because nothing of theirs had run yet. Derive the requirement
+// from the source instead of listing modules by hand.
+test("every relative import of a mounted runtime module is mounted too", () => {
+	const { args } = buildIsolatedLaunch(options, dependencies);
+	const bound = new Set(mounts(args).map((bind) => bind.source));
+	const runtime = [relay, inventory, modelRelay, modelRelaySupport, modelRelayReason];
+	for (const source of runtime) assert.ok(bound.has(source), `${source} is not mounted`);
+	const pending = [...runtime];
+	const seen = new Set(runtime);
+	while (pending.length > 0) {
+		const file = pending.pop()!;
+		for (const specifier of relativeImports(readFileSync(file, "utf8"))) {
+			const target = fileURLToPath(new URL(specifier, pathToFileURL(file)));
+			if (seen.has(target)) continue;
+			seen.add(target);
+			assert.ok(bound.has(target), `${file} imports ${specifier}, which the sandbox does not mount`);
+			pending.push(target);
+		}
+	}
+});
+
+/** Static and dynamic relative import specifiers in a module's source. */
+function relativeImports(source: string): string[] {
+	const found = new Set<string>();
+	const patterns = [/\bfrom\s+["'](\.[^"']*)["']/gu, /\bimport\s*\(\s*["'](\.[^"']*)["']\s*\)/gu];
+	for (const pattern of patterns) for (const match of source.matchAll(pattern)) found.add(match[1]);
+	return [...found];
+}
 
 test("the project mount follows the read-only layer and the extensions stay read-only", () => {
 	for (const filesystem of ["read", "read+write"] as const) {
@@ -611,7 +646,7 @@ test("runtime binds never mask writable user roots, but read mode stays read-onl
   const {args} = buildIsolatedLaunch({...options,cwd:project,paths:[project],extensions:[],filesystem},dependencies);
   const found = mounts(args);
   assert.equal(found.find(m=>m.source === project)?.mode,filesystem === 'read' ? '--ro-bind':'--bind');
-  for(const runtime of [relay,inventory,modelRelay,modelRelaySupport]) assert.equal(found.some(m=>m.source === runtime),false);
+  for(const runtime of [relay,inventory,modelRelay,modelRelaySupport,modelRelayReason]) assert.equal(found.some(m=>m.source === runtime),false);
  }
 });
 

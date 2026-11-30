@@ -6,7 +6,7 @@ import { fixtureTmpdir } from "../tests/helpers/temp.ts";
 import { overlapsProtectedRoot } from "./paths.ts";
 
 test("permission fixtures avoid sandbox-owned and system temporary directories", () => {
-	for (const preferred of ["/run/pi-home/tmp", "/usr", "/proc", "/"]) {
+	for (const preferred of ["/run/pi-tmp", "/run/pi-home/tmp", "/usr", "/proc", "/"]) {
 		assert.equal(overlapsProtectedRoot(fixtureTmpdir(preferred)), false);
 	}
 });

@@ -100,7 +100,7 @@ The sandbox starts with an empty root. Only these paths become visible:
 | A generated `/etc/passwd` and `/etc/group` | generated | One account named `pi`. Host accounts stay outside. |
 | Node.js, Pi, and their bin directories | read-only | The inner process. |
 | `/run/pi-bin` | symlinks | `node` and `pi` under a sandbox path, so `PATH` names no host directory. |
-| `/run/pi-home/tmp` | writable | The temp directory that the inner tools use. It stays writable when a read-only scope binds `/tmp`. |
+| `/run/pi-tmp` | writable | The temp directory that the inner tools use. It stays writable when a read-only scope binds `/tmp`, and it stays outside `$HOME`. |
 | The relay file | read-only | The program that connects the inner Pi to the control socket. |
 | The working directory | follows the filesystem state | The project root. `read` mounts it read-only, `read+write` mounts it writable. |
 | Package roots for discovered and manual extensions | read-only | Source files, sibling imports, and dependencies. |
@@ -149,6 +149,8 @@ This adapter depends on Pi internals. Future Pi versions need runtime tests. A g
 The inner inventory reports source paths and exposure without tool probes. A foreign tool needs a matching source. A tool counts as registered when the source matches and the inner exposure is not hidden, even if the inner left it out of the current model tool list. A missing foreign override never uses an inner built-in with the same name.
 
 The CLI can exit after an extension load failure. If its diagnostic names an exact requested path, the executor retries the launch once with the same list. A second failure drops that source and reports the reason. Other tools stay available. Unknown startup errors stop the executor.
+
+A sandbox that stops at startup never ran a tool, so it cannot have hit a toolset decision. The executor says so instead of forwarding the raw process output. It reads the whole stderr tail, not its first line, because an extension warning usually comes first and the diagnostic that matters comes after it. A module that the relay imports but the sandbox does not mount is reported as a launcher fault in this package. A `bwrap` refusal is reported as a runtime refusal by the kernel. Both name the path and say that no permission was denied and no work was lost. A stop with no usable diagnostic reports the exit status and says the cause is unknown rather than presenting a warning as the cause.
 
 Inner-only direct declarations become outer delegates through `registerTool`. They have no host implementation and fail with layers off or an exemption. Hidden and deferred declarations are not promoted. Output schemas and custom rendering do not cross the declaration channel.
 

@@ -5,7 +5,7 @@ import { lstat, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BridgeResult, RpcRecord } from "./bridge.ts";
 import { IsolatedRunner } from "./isolated-runner.ts";
 
@@ -164,6 +164,8 @@ test("the sandbox hides the home directory and host credentials", {
 		assert.match(output, /HOME=\/(tmp\/home|run\/pi-home)/);
 		const [listing, rest] = output.split("SEP");
 		const entries = listing.replace(/HOME=\S+/g, "").split("\n").map((line) => line.trim()).filter(Boolean);
+		// Only the host entries that the launcher mounts belong here. The sandbox keeps its
+		// own temporary directory beside HOME, so a file of its own would mean host content leaked.
 		for (const entry of entries) {
 			assert.ok([".gitconfig", ".profile", ".pi"].includes(entry), `${entry} is not a mounted home entry`);
 		}
@@ -387,3 +389,40 @@ test("a program on the host PATH resolves inside the namespace by its alias and 
  } finally {await runner.close();}
 });
 
+
+// A launch that cannot load its own relay is the failure that used to arrive as a bare
+// "closed its output" line, so the caller could not tell a launcher fault from a denied
+// permission. This copies the extension without the module that its relay imports, which is
+// the exact shape of the fault that broke every detached subagent, and starts a real sandbox.
+test("a sandbox that cannot load its own relay reports the real cause", {
+	skip: liveSkip, timeout: 90_000,
+}, async () => {
+	const { mkdtemp, rm, cp, readFile, writeFile } = await import("node:fs/promises");
+	const { tmpdir } = await import("node:os");
+	const directory = await mkdtemp(join(tmpdir(), "pi-relay-fault-"));
+	const source = fileURLToPath(new URL(".", import.meta.url));
+	const copy = join(directory, "src");
+	await cp(source, copy, { recursive: true });
+	// The relay imports this module, the launcher mounts everything it names, and the file
+	// the import asks for is not there. That is the fault that broke every detached subagent.
+	const relay = join(copy, "inner-model.ts");
+	await writeFile(relay, (await readFile(relay, "utf8")).replace('"./reason.ts"', '"./reason-missing.ts"'));
+	const { IsolatedRunner: Broken } = await import(pathToFileURL(join(copy, "isolated-runner.ts")).href);
+	try {
+		await assert.rejects(
+			Broken.start({ cwd: directory, extensions: [], filesystem: "read", paths: [directory], network: true, timeoutMs: 20_000 }),
+			(error: Error) => {
+				// The first sentence names the file and the module that is missing.
+				const first = error.message.split(/(?<=\.)\s/u)[0];
+				assert.match(first, /could not load the extension/u);
+				assert.match(first, /reason-missing\.ts/u);
+				// And it rules out the wrong reading, which is what the old message invited.
+				assert.match(error.message, /not a permission denial/u);
+				assert.doesNotMatch(error.message, /permission denied/iu);
+				return true;
+			},
+		);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
