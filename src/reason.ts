@@ -45,14 +45,8 @@ export function callReason(branch: MessageEntry[], tool: string, input: Record<s
 	return `${action}\nThis agent did not provide a specific reason for this call.${excerpt ? `\nCurrent task: ${excerpt}` : ""}`;
 }
 
-/** Forward public text only, never the sandbox conversation or private thinking. */
+/** Use public explanations only, never private thinking. */
 export function permissionReason(ctx: { sessionManager: { getBranch(): MessageEntry[] } }, tool: string, input: Record<string, unknown>): string {
 	try { return callReason(ctx.sessionManager.getBranch(), tool, input); }
 	catch { return callReason([], tool, input); }
-}
-
-/** Missing relay metadata must never fall back to an unrelated host conversation. */
-export function relayedReason(event: { approvalReason?: unknown; toolName: string; input: Record<string, unknown> }): string {
-	return typeof event.approvalReason === "string" && event.approvalReason.trim()
-		? event.approvalReason : callReason([], event.toolName, event.input);
 }

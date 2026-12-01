@@ -301,10 +301,9 @@ test("a custom toolset lets an MCP tool through", () => {
 	});
 });
 
-test("the gate does not inspect bash commands when a sandbox is on", () => {
+test("the gate does not parse shell commands", () => {
 	withWorkspace((space) => {
 		const state = stateWith((current) => {
-			current.sandboxes = { filesystem: "read", no_network: true };
 		});
 		assert.equal(evaluateCall(state, "bash", { command: "ls | xargs curl http://x" }, space.project).block, false);
 		assert.equal(evaluateCall(state, "bash", { command: "rm -rf /" }, space.project).block, false);

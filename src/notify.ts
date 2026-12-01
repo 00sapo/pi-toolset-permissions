@@ -8,7 +8,7 @@
  * Pi publishes `ui_prompt_start` and `ui_prompt_end` around every dialog that an
  * extension shows, and it opens one span for a group of nested dialogs. Following
  * those events covers the approval dialog, the unknown-tool question, the change
- * confirmations, and a dialog that a subagent or the isolated executor raises in this
+ * confirmations, and a dialog that a subagent raises in this
  * window.
  *
  * A prompt that the user starts is not a question for the user. The `/permissions`

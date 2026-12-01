@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { callReason, permissionReason, relayedReason } from "./reason.ts";
+import { callReason, permissionReason } from "./reason.ts";
 
 test("subagent fallback shows concrete action and assigned task", () => {
 	const reason = callReason([
@@ -34,19 +34,6 @@ test("missing session context yields an honest concrete fallback", () => {
 	assert.match(callReason([], "custom", {}), /Use the tool custom/);
 });
 
- test("sandbox reason survives serialization without private thinking or host context", () => {
- const ctx = { sessionManager: { getBranch: () => [
- {type:"message",message:{role:"user",content:"Sandbox task"}},
- {type:"message",message:{role:"assistant",content:[{type:"text",text:"Inspect the sandbox config to locate the failure."}]}},
- {type:"message",message:{role:"assistant",content:[{type:"thinking",thinking:"private secret"},{type:"toolCall",name:"read"}]}},
- ] } };
- const event = JSON.parse(JSON.stringify({toolName:"read",input:{path:"config.ts"},approvalReason:permissionReason(ctx,"read",{path:"config.ts"})}));
- assert.equal(relayedReason(event),"Inspect the sandbox config to locate the failure.");
- assert.doesNotMatch(JSON.stringify(event),/private secret|Sandbox task/);
- for (const approvalReason of [undefined, null, {}, " "]) {
- assert.match(relayedReason({...event,approvalReason}),/did not provide a specific reason/);
- }
- });
- test("unavailable sandbox history yields an honest fallback", () => {
+ test("unavailable session history yields an honest fallback", () => {
  assert.match(permissionReason({sessionManager:{getBranch(){throw new Error("unavailable")}}},"read",{path:"config.ts"}),/Read config.ts/);
  });

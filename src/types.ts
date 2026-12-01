@@ -37,34 +37,13 @@ export interface Toolset {
 	builtin: boolean;
 }
 
-export type FilesystemMode = "off" | "read" | "read+write";
-
-export interface SandboxFlags {
-	/** Restrict filesystem access to the allowed roots when enabled. */
-	filesystem: FilesystemMode;
-	/** Reject bash commands that can reach the network. */
-	no_network: boolean;
-}
-
-/** One host directory that the sandbox mounts at the same path. */
-export interface SandboxMount {
-	/** Canonical absolute host path. */
-	path: string;
-	/** True mounts read-write, so the sandboxed tools can change the directory. */
-	writable: boolean;
-}
-
 export interface PermissionsState {
 	version: 4;
 	scope: ScopeMode;
 	/** Saved absolute directories, active only in custom scope. */
 	extra_paths: string[];
 	toolsets: Toolset[];
-	sandboxes: SandboxFlags;
-	/** Regular expressions that match tool names which run outside the sandbox. */
-	unsandboxed_tools: string[];
-	/** Host directories that the sandbox mounts, beyond the scope roots. */
-	sandbox_mounts: SandboxMount[];
+
 }
 
 /** A path patch the gate asks pi to apply before the tool runs. */
@@ -86,11 +65,6 @@ export interface Classification {
 	mode: "on" | "ask";
 	/** Names of matching toolsets that require approval. */
 	askToolsets: string[];
-}
-
-/** The two values of the network layer. The stored flag means "forbid". */
-export function networkLabel(forbid: boolean): string {
-	return forbid ? "FORBID CONNECTIONS" : "ALLOW CONNECTIONS";
 }
 
 export function scopeLabel(scope: ScopeMode): string {

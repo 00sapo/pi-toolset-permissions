@@ -1,11 +1,11 @@
 {
 	"name": "pi-toolset-permissions",
 	"version": "0.3.3",
-	"description": "Toolsets, path scope, and bash sandboxes for pi, with patterns that you can edit during a session",
+	"description": "Toolsets and path scope for pi, with patterns that you can edit during a session",
 	"type": "module",
 	"license": "GPL-3.0-only",
 	"author": "00sapo",
-	"keywords": ["pi-package", "pi", "permissions", "toolsets", "sandbox", "scope"],
+	"keywords": ["pi-package", "pi", "permissions", "toolsets", "scope"],
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/00sapo/pi-toolset-permissions.git"
@@ -16,8 +16,7 @@
 	},
 	"files": ["src", "!src/*.test.ts", "docs", "README.md", "LICENSE"],
 	"pi": {
-		"extensions": ["./src/index.ts", "./src/host-tools.ts"],
-		"image": "https://raw.githubusercontent.com/00sapo/pi-toolset-permissions/v0.2.5/docs/preview.png"
+		"extensions": ["./src/index.ts", "./src/host-tools.ts"]
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",

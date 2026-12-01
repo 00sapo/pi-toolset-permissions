@@ -12,11 +12,6 @@ const hooks = registerHooks({
 		let source: string | undefined;
 		if (specifier === "@earendil-works/pi-coding-agent") {
 			source = "export const createBashTool = () => ({ name: 'bash' }); export const createPowerShellTool = createBashTool;";
-		} else if (specifier === "./isolated.ts" && context.parentURL?.endsWith("/index.ts")) {
-			source = "export const install = () => {};";
-		} else if (specifier === "./platform.ts" && context.parentURL?.endsWith("/index.ts")) {
-			// This test covers the shell-only gate. Linux executor tests cover delegation separately.
-			source = "export const platformPolicy = () => ({ plan: 'bash-only' }); export const layersEnabled = () => true;";
 		} else if (specifier === "./ui.ts" && context.parentURL?.endsWith("/index.ts")) {
 			source = "export const openPermissions = async () => {};";
 		} else if (specifier === "./tool.ts" && context.parentURL?.endsWith("/index.ts")) {
@@ -371,4 +366,11 @@ test("a waiting approval reports a Herdr block and clears it after the answer", 
 	release();
 	assert.equal(await pending, undefined);
 	assert.deepEqual(sent.at(-1), ["herdr:blocked", { active: false }]);
+});
+
+test("the extension registers no replacement executor or sandbox tool", () => {
+ const tools: string[] = []; const handlers = new Map<string, Function>();
+ extension({registerTool:(tool:any)=>tools.push(tool.name),registerCommand(){},on:(name:string,fn:Function)=>handlers.set(name,fn),getActiveTools:()=>[],getAllTools:()=>[]} as any);
+ assert.deepEqual(tools,["permissions"]);
+ assert.ok(handlers.has("tool_call"));
 });

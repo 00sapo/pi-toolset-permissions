@@ -5,7 +5,6 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { mergeState, type StateStore } from "./state.ts";
 import type { PermissionsState } from "./types.ts";
-import type { SandboxTarget } from "./sandbox-scope.ts";
 
 // Approximate terminal cells for these fixtures: CJK and emoji are wide,
 // combining marks take no cells, and ANSI styling takes no cells.
@@ -74,20 +73,17 @@ type Screen = {
 	invalidate(): void;
 };
 
-async function screenFixture(scope: "project" | "everywhere" | "custom" = "everywhere", platform: NodeJS.Platform = "linux", target: SandboxTarget = "all-tools") {
+async function screenFixture(scope: "project" | "everywhere" | "custom" = "everywhere") {
 	const longName = "界🧪e\u0301".repeat(24);
 	const patterns = ["^界🧪e\u0301" + "長".repeat(80), "^second_", "^third_"];
 	let state: PermissionsState = {
-		version: 3,
+		version: 4,
 		scope,
 		extra_paths: ["/extra/" + "資料🧪e\u0301/".repeat(30)],
 		toolsets: [
 			{ name: longName, patterns, enabled: "ask", builtin: false },
 			{ name: "second", patterns: ["^second_"], enabled: true, builtin: true },
 		],
-		sandboxes: { filesystem: "off", no_network: false },
-		unsandboxed_tools: ["^exempt_tool$"],
-		sandbox_mounts: [],
 	};
 	const notifications: string[] = [];
 	const inputs: Array<string | undefined> = [];
@@ -103,7 +99,7 @@ async function screenFixture(scope: "project" | "everywhere" | "custom" = "every
 		defaultsFile: "/agent/permissions.json",
 		saveDefaults: () => { saved.push(JSON.stringify(state)); },
 		get: () => state,
-		update: (change: (current: PermissionsState) => PermissionsState) => { const next = change(state); state = { ...next, sandboxes: mergeState(next).sandboxes }; },
+		update: (change: (current: PermissionsState) => PermissionsState) => { const next = change(state); state = next; },
 	} as StateStore;
 	const ctx = {
 		mode: "tui",
@@ -129,7 +125,7 @@ async function screenFixture(scope: "project" | "everywhere" | "custom" = "every
 			},
 		},
 	} as unknown as ExtensionContext;
-	await openPermissions(store, ctx, ["界🧪e\u0301" + "長".repeat(90), "second_" + longName, "exempt_tool"], target, platform);
+	await openPermissions(store, ctx, ["界🧪e\u0301" + "長".repeat(90), "second_" + longName, "exempt_tool"]);
 	return { savedDefaults: () => saved, inputs, confirmations, setConsent: (value: boolean) => { consent = value; }, state: () => state, notifications, screen, patterns, longName, edits, renders: () => renders, closed: () => closed };
 }
 
@@ -147,7 +143,7 @@ for (const width of [83, 40, 20]) {
 	test(`main view fits ${width} terminal cells with long Unicode names and paths`, async () => {
 		const { screen } = await screenFixture();
 		const lines = assertFits(screen, width);
-		for (const heading of ["Permissions", "Toolsets", "Sandboxes", "Scope"]) {
+		for (const heading of ["Permissions", "Toolsets", "Scope"]) {
 			assert.ok(lines.some((line) => line === ` ${heading}` || line.startsWith(` ${heading} (`)), `Missing ${heading} section`);
 		}
 		assert.ok(lines.some((line) => line.startsWith("   > 界")));
@@ -203,94 +199,17 @@ for (const width of [83, 40, 20]) {
 	});
 }
 
-test("filesystem menu cycles modes and scope resets through the store", async () => {
- const fixture = await screenFixture("project");
- const { screen } = fixture;
- screen.handleInput("j"); screen.handleInput("j");
- for (const mode of ["read", "read+write", "off"]) {
-  screen.handleInput(" ");
-  await Promise.resolve();
-  assert.equal(fixture.state().sandboxes.filesystem, mode);
-  assert.match(assertFits(screen, 120).join("\n"), /Filesystem/);
-  assert.ok(assertFits(screen, 120).some((line) => line.includes(`[${mode.toUpperCase()}]`)));
- }
- screen.handleInput(" "); await Promise.resolve();
- screen.handleInput("s");
- assert.equal(fixture.state().scope, "everywhere");
- assert.equal(fixture.state().sandboxes.filesystem, "off");
- screen.handleInput(" "); await Promise.resolve();
- assert.equal(fixture.state().sandboxes.filesystem, "off");
- assert.match(fixture.notifications.join("\n"), /project or custom scope/);
- assert.match(assertFits(screen, 120).join("\n"), /project or custom scope/);
-});
-test("Windows keeps filesystem disabled", async () => {
- const fixture = await screenFixture("project", "win32");
- const lines = assertFits(fixture.screen, 120);
- assert.ok(!lines.some((line) => line.startsWith(" Sandboxes")), "The Sandboxes section is hidden on Windows");
- fixture.screen.handleInput("j"); fixture.screen.handleInput("j"); fixture.screen.handleInput(" ");
- await Promise.resolve();
- assert.equal(fixture.state().sandboxes.filesystem, "off");
-});
 
-test("the coverage note sits under the Sandboxes title, before the rows", async () => {
- const linux = assertFits((await screenFixture("project", "linux")).screen, 120);
- const title = linux.findIndex((line) => line.startsWith(" Sandboxes"));
- assert.ok(title >= 0);
- assert.match(linux[title + 1], /Applies to all tools except unsandboxed tools/);
- assert.match(linux[title + 2], /Filesystem/);
- const mac = assertFits((await screenFixture("project", "darwin", "bash")).screen, 120);
- const macTitle = mac.findIndex((line) => line.startsWith(" Sandboxes"));
- assert.match(mac[macTitle + 1], /Applies to only bash/);
-});
 
-test("a filesystem layer at off uses the same grey mark as the other off states", async () => {
- const { screen } = await screenFixture("project", "linux");
- const lines = screen.render(120);
- const row = lines.find((line) => line.includes("Filesystem"))!;
- assert.match(row, /\x1b\[38;5;4m\[OFF\]\x1b\[39m/, "The filesystem off mark uses the muted color");
- // The network row names the allow value, so its off state reads differently.
- const network = lines.find((line) => line.includes("Network"))!;
- assert.match(network, /\[ALLOW CONNECTIONS\]/);
-});
 
-test("the exceptions list opens, shows matches, and edits like a pattern list", async () => {
-	const fixture = await screenFixture("project");
-	const { screen, notifications } = fixture;
-	const lines = () => assertFits(screen, 120);
-	// Two toolsets, then the two sandboxes, then the exceptions row.
-	assert.ok(!lines().includes(" Exceptions"), "no separate Exceptions heading");
-	assert.ok(lines().some((line) => line.includes("Unsandboxed tools run on the host")), "the note explains the effect");
-	for (let step = 0; step < 4; step += 1) screen.handleInput("j");
-	assert.ok(lines().some((line) => line.startsWith("   > Unsandboxed tools")), "the row is selectable");
-	screen.handleInput("l");
-	const view = lines();
-	assert.ok(view.some((line) => line.includes("^exempt_tool$")), "the stored pattern is shown");
-	assert.match(view.join("\n"), /\^exempt_tool\$\s+exempt_tool/, "the matched tool name is shown next to it");
-	screen.handleInput("h");
-	assert.ok(lines().includes(" Toolsets"));
-	assert.equal(fixture.state().unsandboxed_tools.length, 1);
-	assert.deepEqual(notifications, []);
-});
 
-test("an empty exception list says that every tool stays inside the sandbox", async () => {
-	const fixture = await screenFixture("project");
-	const { screen } = fixture;
-	fixture.state().unsandboxed_tools = [];
-	screen.handleInput("j");
-	screen.handleInput("j");
-	screen.handleInput("j");
-	screen.handleInput("j");
-	screen.handleInput("l");
-	const lines = assertFits(screen, 120);
-	assert.ok(lines.some((line) => line.includes("No exception")), "an empty list is explained");
-});
 
 for (const width of [0, 1, 10, 20, 40, 83, 160]) {
  test(`Custom Paths submenu fits width ${width} and protects the root`, async () => {
   const fixture = await screenFixture("project");
   const { screen } = fixture;
   // Toolsets, two sandboxes, the exceptions row, the mounts row, then Scope.
-  for (let i = 0; i < 6; i++) screen.handleInput("j");
+  for (let i = 0; i < 2; i++) screen.handleInput("j");
   screen.handleInput("j");
   screen.handleInput("l");
   const lines = screen.render(width);
@@ -322,10 +241,8 @@ test("scope UI cycles all modes without reactivating or deleting saved paths", a
  }
  const lines = f.screen.render(160).map(stripVTControlCharacters);
  const heading = lines.indexOf(" Scope");
- assert.equal(lines[heading + 1], "     Scope defines the paths exposed to the read and write toolsets and to the sandboxed tools.");
- assert.ok(lines.includes("     Unsandboxed tools run on the host even while a layer is on."));
- assert.equal(lines.filter(line => line.startsWith(" Sandboxes")).length, 1);
- assert.ok(lines.findIndex(line => line.includes("Unsandboxed tools") && !line.includes("run on")) < heading);
+ assert.match(lines[heading + 1], /Shell commands are not isolated/);
+ assert.ok(!lines.includes(" Sandboxes"));
 });
 
 
@@ -349,40 +266,7 @@ test("adding a path asks before activating inactive saved extras", async () => {
  assert.equal(f.state().extra_paths.length, 2);
 });
 
-test("the mounts submenu adds, toggles, deletes, and refuses a protected path", async () => {
- const f = await screenFixture("project");
- const lines = () => assertFits(f.screen, 120);
- // Toolsets, two sandboxes, exceptions, then the mounts row.
- for (let step = 0; step < 5; step += 1) f.screen.handleInput("j");
- f.screen.handleInput("l");
- assert.ok(lines().some((line) => line.includes("Custom mounts")));
- assert.ok(lines().some((line) => line.includes("No mount")));
- f.inputs.push("/tmp"); f.screen.handleInput("a");
- await new Promise((resolve) => setImmediate(resolve));
- assert.equal(f.state().sandbox_mounts.length, 1);
- assert.equal(f.state().sandbox_mounts[0].writable, false);
- assert.ok(lines().some((line) => line.includes("[READ ONLY]")));
- f.screen.handleInput("w");
- assert.equal(f.state().sandbox_mounts[0].writable, true);
- assert.ok(lines().some((line) => line.includes("[READ+WRITE]")));
- f.inputs.push("/run"); f.screen.handleInput("a");
- await new Promise((resolve) => setImmediate(resolve));
- assert.equal(f.state().sandbox_mounts.length, 1, "a protected path is refused");
- assert.match(f.notifications.join("\n"), /belongs to the sandbox/);
- f.screen.handleInput("d");
- assert.equal(f.state().sandbox_mounts.length, 0);
- f.screen.handleInput("h");
- assert.ok(lines().some((line) => line.includes("Modality")));
-});
 
-test("the mounts submenu fits narrow widths", async () => {
- for (const width of [20, 40, 83]) {
-  const f = await screenFixture("project");
-  for (let step = 0; step < 5; step += 1) f.screen.handleInput("j");
-  f.screen.handleInput("l");
-  for (const line of f.screen.render(width)) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
- }
-});
 
 test("the defaults row asks and saves the template", async () => {
  const f = await screenFixture("project");
@@ -392,22 +276,11 @@ test("the defaults row asks and saves the template", async () => {
  assert.ok(lines.some((line) => line.includes("Defaults")), "the row has its own section");
  assert.ok(lines.some((line) => line.includes("New sessions start from")));
  // Walk to the last row: five toolsets, two sandboxes, exceptions, mounts, scope, paths, defaults.
- for (let step = 0; step < 8; step += 1) f.screen.handleInput("j");
+ for (let step = 0; step < 4; step += 1) f.screen.handleInput("j");
  f.screen.handleInput("l");
  await new Promise((resolve) => setImmediate(resolve));
  assert.ok(f.confirmations.some((text) => /Make these settings the default|template is/.test(text)), "the row asks first");
  assert.match(f.notifications.join("\n"), /A new session starts from these settings/);
  assert.equal(f.savedDefaults().length, 1, "the template is written once");
  assert.deepEqual(f.savedDefaults()[0], JSON.stringify(f.state()), "the template holds the session state");
-});
-
-test("adding a whole private tree is refused with a reason", async () => {
- const f = await screenFixture("project");
- const saved = [...f.state().extra_paths];
- for (const path of ["/run", "/etc"]) {
-  f.inputs.push(path); f.screen.handleInput("a");
-  await new Promise(resolve => setImmediate(resolve));
- }
- assert.deepEqual(f.state().extra_paths, saved);
- assert.match(f.notifications.join("\n"), /belongs to the sandbox itself/);
 });

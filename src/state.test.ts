@@ -5,7 +5,6 @@ import { fixtureTmpdir as tmpdir } from "../tests/helpers/temp.ts";
 import { join } from "node:path";
 import test from "node:test";
 import {
-	MAX_MOUNTS,
 	MAX_TOOLSETS,
 	MAX_TOOLSET_PATTERNS,
 	StateStore,
@@ -34,11 +33,9 @@ function withTempDir(run: (dir: string) => void): void {
 
 test("defaults match the sketch", () => {
 	const state = defaultState();
-	assert.deepEqual(state.unsandboxed_tools, ["^subagents_enable$", "^git$", "^ssh$"]);
 	assert.equal(state.version, 4);
 	assert.equal(state.scope, "project");
 	assert.deepEqual(state.extra_paths, []);
-	assert.deepEqual(state.sandboxes, { filesystem: "off", no_network: false });
 	assert.deepEqual(
 		state.toolsets.map((toolset) => [toolset.name, toolset.enabled, toolset.builtin]),
 		[
@@ -73,8 +70,6 @@ test("mergeState repairs garbage", () => {
 	assert.equal(state.version, 4);
 	assert.equal(state.scope, "project");
 	assert.deepEqual(state.extra_paths, ["/abs/one"]);
-	assert.deepEqual(state.sandboxes, { filesystem: "off", no_network: false });
-	assert.deepEqual(state.sandbox_mounts, []);
 	assert.equal(state.toolsets.length, 6);
 });
 
@@ -86,7 +81,6 @@ test("mergeState keeps valid recognized fields", () => {
 	});
 	assert.equal(state.scope, "everywhere");
 	assert.deepEqual(state.extra_paths, ["/tmp/work"]);
-	assert.deepEqual(state.sandboxes, { filesystem: "off", no_network: true });
 });
 
 test("mergeState drops a toolset with an invalid regex", () => {
@@ -266,7 +260,6 @@ test("saveState and loadState round trip", () => {
 		const state: PermissionsState = defaultState();
 		state.scope = "everywhere";
 		state.extra_paths = ["/tmp/work"];
-		state.sandboxes.no_network = true;
 		for (const toolset of state.toolsets) {
 			if (toolset.name === "write") toolset.enabled = true;
 		}
@@ -276,7 +269,6 @@ test("saveState and loadState round trip", () => {
 			enabled: false,
 			builtin: false,
 		});
-		state.unsandboxed_tools = ["^my_host_tool$"];
 
 		saveState(state, file);
 		assert.deepEqual(loadState(file), state);
@@ -438,46 +430,11 @@ test("version 2 boolean states retain their modes", () => {
 	assert.deepEqual(mergeState(JSON.parse(JSON.stringify(state))), state);
 });
 
-for (const filesystem of ["off", "read", "read+write"] as const) {
- test(`filesystem ${filesystem} survives project normalization`, () => {
-  assert.equal(mergeState({ sandboxes: { filesystem } }).sandboxes.filesystem, filesystem);
- });
- test(`everywhere coerces filesystem ${filesystem} off`, () => {
-  assert.equal(mergeState({ scope: "everywhere", sandboxes: { filesystem } }).sandboxes.filesystem, "off");
- });
-}
-test("legacy readonly migration only applies when filesystem is absent", () => {
- assert.equal(mergeState({ sandboxes: { readonly_bash: true } }).sandboxes.filesystem, "read");
- assert.equal(mergeState({ sandboxes: { readonly_bash: false } }).sandboxes.filesystem, "off");
- for (const filesystem of ["off", "read", "read+write"]) {
-  assert.equal(mergeState({ sandboxes: { filesystem, readonly_bash: true } }).sandboxes.filesystem, filesystem);
- }
- // An unknown value must never fall back to the unrestricted state.
- for (const filesystem of ["invalid", "Read", "readonly", false, null]) {
-  assert.equal(mergeState({ sandboxes: { filesystem, readonly_bash: false } }).sandboxes.filesystem, "read", String(filesystem));
- }
- assert.equal(mergeState({ scope: "everywhere", sandboxes: { readonly_bash: true } }).sandboxes.filesystem, "off");
-});
-test("store updates and loads reset filesystem for everywhere scope", () => {
- withTempDir((dir) => {
-  const file = join(dir, "permissions.json");
-  const store = new StateStore(file);
-  store.update((state) => ({ ...state, sandboxes: { filesystem: "read+write", no_network: true } }));
-  assert.equal(store.update((state) => ({ ...state, scope: "everywhere" })).sandboxes.filesystem, "off");
-  assert.equal(store.update((state) => ({ ...state, sandboxes: { ...state.sandboxes, filesystem: "read" } })).sandboxes.filesystem, "off");
-  assert.equal(store.get().sandboxes.no_network, true);
-  writeFileSync(file, JSON.stringify({ scope: "everywhere", sandboxes: { filesystem: "read+write" } }));
-  assert.equal(store.reload().sandboxes.filesystem, "off");
-  assert.equal(new StateStore(file).get().sandboxes.filesystem, "off");
- });
-});
-
 for (const version of [undefined, 1, 2]) {
  test(`legacy project state version ${version} migrates extras to custom`, () => {
   const migrated = mergeState({ version, scope: "project", extra_paths: ["/saved"], sandboxes: { filesystem: "read+write" } });
   assert.equal(migrated.version, 4);
   assert.equal(migrated.scope, "custom");
-  assert.equal(migrated.sandboxes.filesystem, "read+write");
   assert.deepEqual(mergeState(migrated), migrated);
   assert.equal(mergeState({ version, scope: "project", extra_paths: [] }).scope, "project");
  });
@@ -500,7 +457,6 @@ for (const scope of ["project", "custom", "everywhere"] as const) {
  test(`${scope} normalizes filesystem with saved extras`, () => {
   const state = mergeState({ version: 3, scope, extra_paths: ["/saved"], sandboxes: { filesystem: "read" } });
   assert.equal(state.scope, scope);
-  assert.equal(state.sandboxes.filesystem, scope === "everywhere" ? "off" : "read");
  });
 }
 
@@ -509,13 +465,6 @@ test("legacy default scope with extras preserves access", () => {
  assert.deepEqual(mergeState({ version: 3, scope: "project", extra_paths: ["/saved"] }).extra_paths, ["/saved"]);
 });
 
-test("only an absent exception list gets the shipped host exception", () => {
-	assert.deepEqual(checkPatterns([], true), { patterns: [] });
-	assert.deepEqual(mergeState({}).unsandboxed_tools, ["^subagents_enable$", "^git$", "^ssh$"]);
-	assert.deepEqual(mergeState({ unsandboxed_tools: [] }).unsandboxed_tools, []);
-	assert.deepEqual(mergeState({ unsandboxed_tools: ["^host_tool$"] }).unsandboxed_tools, ["^host_tool$"]);
-	assert.deepEqual(mergeState({ unsandboxed_tools: ["("] }).unsandboxed_tools, []);
-});
 
 test("root sessions start with defaults, resume persists, and children inherit policy", async () => {
  const {setChild,dropChild} = await import('./sessions.ts');
@@ -534,11 +483,10 @@ test("root sessions start with defaults, resume persists, and children inherit p
    const later = new StateStore(); later.bindSession('later-root');
    assert.equal(later.get().scope,'everywhere','a later session still starts from the template, not from the first session');
    assert.deepEqual(later.get().extra_paths,[],'the first session change stays in its own file');
-   parent.update(s=>({...s,scope:'custom',extra_paths:['/opt/extra'],sandboxes:{filesystem:'read+write',no_network:true}}));
+   parent.update(s=>({...s,scope:'custom',extra_paths:['/opt/extra']}));
    const resumed = new StateStore(); resumed.bindSession('root-one');
    assert.equal(resumed.get().scope,'custom');
    assert.deepEqual(resumed.get().extra_paths,['/opt/extra']);
-   assert.equal(resumed.get().sandboxes.filesystem,'read+write');
    // A different root starts from the template, never from another root's choices.
    resumed.bindSession('root-two');
    assert.equal(resumed.get().scope,'everywhere');
@@ -568,41 +516,6 @@ test("root sessions start with defaults, resume persists, and children inherit p
  });
 });
 
-test("custom mounts repair, cap, and drop paths the sandbox owns", async () => {
- const { mkdtempSync, mkdirSync, realpathSync } = await import("node:fs");
- const { join } = await import("node:path");
- const { fixtureTmpdir: tmpdir } = await import("../tests/helpers/temp.ts");
- const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-mounts-")));
- try {
-  const real = join(dir, "data"); mkdirSync(real);
-  const file = join(dir, "file"); writeFileSync(file, "x");
-  const state = mergeState({ sandbox_mounts: [
-   { path: real, writable: true },
-   { path: real, writable: false },
-   { path: file },
-   { path: "relative/path" },
-   { path: "/run/secrets" },
-   { path: "/usr/share" },
-   "nope",
-  ] });
-  // The duplicate collapses, the relative and protected paths are dropped, and one file is
-  // a valid mount: that is how a credential or a config file is exposed.
-  assert.deepEqual(state.sandbox_mounts, [
-   { path: real, writable: true },
-   { path: file, writable: false },
-  ]);
-  // A stored link resolves to its target, so the mount names the real directory.
-  const link = join(dir, "link"); symlinkSync(real, link);
-  assert.deepEqual(mergeState({ sandbox_mounts: [{ path: link }] }).sandbox_mounts, [{ path: real, writable: false }]);
-  // The list is capped.
-  const many = Array.from({ length: MAX_MOUNTS + 4 }, (_, index) => {
-   const path = join(dir, `m${index}`); mkdirSync(path); return { path };
-  });
-  assert.equal(mergeState({ sandbox_mounts: many }).sandbox_mounts.length, MAX_MOUNTS);
-  // An older file has no list, and loads with an empty one.
-  assert.deepEqual(mergeState({ version: 3 }).sandbox_mounts, []);
- } finally { rmSync(dir, { recursive: true, force: true }); }
-});
 
 test("saving the defaults writes the template and leaves the session file alone", async () => {
  const { mkdtempSync, readFileSync } = await import("node:fs");
@@ -657,12 +570,11 @@ test("session binding never writes into a read-only agent directory", () => {
 });
 
 
-test("packaged Git and SSH default to dev and host exceptions without changing saved lists", () => {
-	const state = defaultState();
-	for(const name of ["git","ssh"]) {
-		assert.deepEqual(state.toolsets.filter(t => t.patterns.some(p => new RegExp(p).test(name))).map(t => t.name), ["dev"]);
-		assert.ok(state.unsandboxed_tools.includes(`^${name}$`));
-	}
-	assert.deepEqual(mergeState({unsandboxed_tools:[]}).unsandboxed_tools,[]);
-	assert.deepEqual(mergeState({unsandboxed_tools:["^forge_cli$"]}).unsandboxed_tools,["^forge_cli$"]);
+
+test("legacy sandbox settings are discarded without changing toolset policy", () => {
+ const state = mergeState({version:4, scope:"custom", extra_paths:["/etc"], toolsets:[{name:"execute",patterns:["^bash$"],enabled:"ask"}], sandboxes:{filesystem:"read",no_network:true},sandbox_mounts:[{path:"/tmp",writable:true}],unsandboxed_tools:[".*"]});
+ for (const key of ["sandboxes","sandbox_mounts","unsandboxed_tools"]) assert.equal(key in state,false);
+ assert.equal(state.toolsets.find(t=>t.name==="execute")?.enabled,"ask");
+ assert.ok(state.extra_paths.includes("/etc"));
+ assert.deepEqual(mergeState(JSON.parse(JSON.stringify(state))),state);
 });

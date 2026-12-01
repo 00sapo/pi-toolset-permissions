@@ -249,52 +249,8 @@ test("set_scope schema exposes all three modes", t => {
  assert.deepEqual(h.parameters.properties.scope.anyOf.map((entry: any) => entry.const), ["project", "everywhere", "custom"]);
 });
 
-test("add_mount asks, names the path and mode, and saves a read-only mount", async () => {
-	const space = workspace();
-	try {
-		const withAnswer = harness(space, "Allow once");
-		const added = await withAnswer.run({ action: "add_mount", path: space.outside });
-		assert.equal(added.isError, undefined, added.text);
-		assert.match(added.text, /Mounted/);
-		assert.match(withAnswer.questions[0], new RegExp(`Mount ${space.outside.replaceAll("/", "\\/")} read-only`));
-		assert.deepEqual(withAnswer.store.get().sandbox_mounts, [{ path: space.outside, writable: false }]);
-		// A writable mount is named as read-write.
-		const writable = await withAnswer.run({ action: "add_mount", path: space.root, writable: true });
-		assert.equal(writable.isError, undefined, writable.text);
-		assert.match(withAnswer.questions[1], /read-write/);
-		assert.deepEqual(withAnswer.store.get().sandbox_mounts.at(-1), { path: space.root, writable: true });
-	} finally { space.cleanup(); }
-});
 
-test("add_mount refuses a refused mount, a missing path, a protected path, and a duplicate", async () => {
-	const space = workspace();
-	try {
-		const refusing = harness(space, "Block");
-		assert.match((await refusing.run({ action: "add_mount", path: space.outside })).text, /declined/);
-		assert.deepEqual(refusing.store.get().sandbox_mounts, []);
-		const allowed = harness(space, "Allow once");
-		assert.equal((await allowed.run({ action: "add_mount", path: join(space.root, "missing") })).isError, true);
-		assert.equal((await allowed.run({ action: "add_mount", path: "/run/data" })).isError, true);
-		assert.equal((await allowed.run({ action: "add_mount" })).isError, true);
-		await allowed.run({ action: "add_mount", path: space.outside });
-		assert.match((await allowed.run({ action: "add_mount", path: space.outside })).text, /already mounted/);
-		assert.equal(allowed.store.get().sandbox_mounts.length, 1);
-	} finally { space.cleanup(); }
-});
 
-test("remove_mount asks and removes only a mounted path", async () => {
-	const space = workspace();
-	try {
-		const allowed = harness(space, "Allow once");
-		await allowed.run({ action: "add_mount", path: space.outside });
-		assert.match((await allowed.run({ action: "remove_mount", path: space.outside })).text, /Unmounted/);
-		assert.deepEqual(allowed.store.get().sandbox_mounts, []);
-		assert.equal((await allowed.run({ action: "remove_mount", path: space.outside })).isError, true);
-		await allowed.run({ action: "add_mount", path: space.outside });
-		const refusing = harness(space, "Block");
-		assert.match((await refusing.run({ action: "remove_mount", path: space.outside })).text, /declined/);
-	} finally { space.cleanup(); }
-});
 
 test("save_defaults asks, writes the template, and leaves the session state alone", async () => {
 	const space = workspace();
@@ -320,18 +276,14 @@ test("save_defaults asks, writes the template, and leaves the session state alon
 	}
 });
 
-test("add_path refuses a whole private tree before the dialog", async () => {
-	const space = workspace();
-	try {
-		const harnessed = harness(space, "Allow once");
-		for (const path of ["/run", "/etc", "/"]) {
-			const outcome = await harnessed.run({ action: "add_path", path });
-			assert.equal(outcome.isError, true, path);
-			assert.match(outcome.text, /belongs to the sandbox itself/);
-		}
-		assert.equal(harnessed.questions.length, 0, "no dialog is needed for a path that cannot work");
-		assert.deepEqual(harnessed.store.get().extra_paths, []);
-		// An ordinary directory still works, so the refusal is not a blanket block.
-		assert.equal((await harnessed.run({ action: "add_path", path: space.outside })).isError, undefined);
-	} finally { space.cleanup(); }
+
+test("removed isolation actions cannot alter permission state", async () => {
+ const space = workspace();
+ try {
+  const h = harness(space,"Allow once"); const before = h.store.get();
+  for (const action of ["set_sandbox","set_unsandboxed_tools","add_mount","remove_mount"]) {
+   const result = await h.run({action}); assert.equal(result.isError,true);
+  }
+  assert.deepEqual(h.store.get(),before);
+ } finally {space.cleanup();}
 });

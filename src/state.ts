@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import { childLink } from "./sessions.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { PermissionsState, SandboxMount, ScopeMode, Toolset } from "./types.ts";
+import type { PermissionsState, ScopeMode, Toolset } from "./types.ts";
 import { allowsAsk } from "./types.ts";
-import { classifyPlacement } from "./paths.ts";
 
 export const MAX_EXTRA_PATHS = 100;
 export const MAX_TOOLSETS = 50;
 export const MAX_TOOLSET_PATTERNS = 32;
-export const MAX_MOUNTS = 16;
+
 const MAX_PATTERN_LENGTH = 500;
 
 /** The toolsets that the extension ships. `write` starts off. */
@@ -84,12 +83,7 @@ export function defaultState(): PermissionsState {
 		version: 4,
 		scope: "project",
 		extra_paths: [],
-		sandboxes: { filesystem: "off", no_network: false },
 		toolsets: builtinToolsets(),
-		// Activation needs the host session; Git and SSH use host credentials/config.
-		// Explicit saved lists remain authoritative, including an empty list.
-		unsandboxed_tools: ["^subagents_enable$", "^git$", "^ssh$"],
-		sandbox_mounts: [],
 	};
 }
 
@@ -138,69 +132,19 @@ function readExtraPaths(value: unknown): string[] {
 	const result: string[] = [];
 	for (const entry of value) {
 		if (typeof entry !== "string" || !isAbsolute(entry)) continue;
-		// A root that the sandbox cannot place would fail at launch, and that would remove
-		// every sandboxed tool from the session. Resolve the links first, so a hand-edited
-		// entry cannot hide such a path behind a link. A path that the sandbox reproduces,
-		// such as `/run/user/1000`, stays, because the launch puts it back in view.
+		// Canonicalize saved directories before checking duplicates.
 		let path = entry;
 		try {
 			path = realpathSync(entry);
 		} catch {
 			// A missing path keeps its stored value. The launch skips it.
 		}
-		if (seen.has(path) || classifyPlacement(path) === "refused") continue;
+		if (seen.has(path)) continue;
 		seen.add(path);
 		result.push(path);
 		if (result.length >= MAX_EXTRA_PATHS) break;
 	}
 	return result;
-}
-
-/**
- * Directories that the sandbox cannot mount: they belong to the sandbox itself, so a
- * host path there would replace the private one. The launcher refuses them too.
- */
-const PROTECTED_MOUNT_ROOTS = ["/run", "/proc", "/dev", "/sys", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64"];
-
-/** True when the sandbox mounts this path itself, so a custom mount must not replace it. */
-export function isProtectedMountPath(path: string): boolean {
-	return PROTECTED_MOUNT_ROOTS.some((own) => path === own || path.startsWith(`${own}/`));
-}
-
-/**
- * Reads the custom mounts. A missing or malformed entry is dropped, and so is a path that
- * does not exist as a file or a directory, or that overlaps the sandbox itself. A stale entry must
- * never stop the extension from loading or open a path that the launcher cannot mount.
- */
-function readMounts(value: unknown): SandboxMount[] {
-	if (!Array.isArray(value)) return [];
-	const found: SandboxMount[] = [];
-	const seen = new Set<string>();
-	for (const entry of value) {
-		if (!isRecord(entry)) continue;
-		const raw = entry.path;
-		if (typeof raw !== "string" || !isAbsolute(raw)) continue;
-		let path = raw;
-		try {
-			const stats = statSync(raw);
-			if (!stats.isFile() && !stats.isDirectory()) continue;
-			path = realpathSync(raw);
-		} catch {
-			continue;
-		}
-		if (isProtectedMountPath(path) || seen.has(path)) continue;
-		seen.add(path);
-		found.push({ path, writable: entry.writable === true });
-		if (found.length >= MAX_MOUNTS) break;
-	}
-	return found;
-}
-
-/** Reads the sandbox exception list. An empty list is valid and means no exception. */
-function readUnsandboxedTools(value: unknown): string[] {
-	if (!Array.isArray(value)) return [];
-	const checked = checkPatterns(value, true);
-	return "error" in checked ? [] : checked.patterns;
 }
 
 /** A stored mode, with ask refused for a toolset that supports only on and off. */
@@ -268,27 +212,8 @@ export function mergeState(raw: unknown): PermissionsState {
 		scope: (source.version === undefined || (typeof source.version === "number" && source.version <= 2))
 			&& scope === "project" && extras.length > 0 ? "custom" : scope,
 		extra_paths: extras,
-		sandboxes: { ...defaults.sandboxes },
 		toolsets,
-		unsandboxed_tools: Object.hasOwn(source, "unsandboxed_tools")
-			? readUnsandboxedTools(source.unsandboxed_tools)
-			: defaults.unsandboxed_tools,
-		sandbox_mounts: readMounts(source.sandbox_mounts),
 	};
-
-	const sandboxes = isRecord(source.sandboxes) ? source.sandboxes : {};
-	if (typeof sandboxes.no_network === "boolean") state.sandboxes.no_network = sandboxes.no_network;
-	if (state.scope !== "everywhere") {
-		if (sandboxes.filesystem === "off" || sandboxes.filesystem === "read" || sandboxes.filesystem === "read+write") {
-			state.sandboxes.filesystem = sandboxes.filesystem;
-		} else if (!("filesystem" in sandboxes) && sandboxes.readonly_bash === true) {
-			state.sandboxes.filesystem = "read";
-		} else if ("filesystem" in sandboxes) {
-			// An unknown value, such as one from a later version, must not open the host
-			// filesystem. Fall back to the restrictive state and keep the layers consistent.
-			state.sandboxes.filesystem = "read";
-		}
-	}
 
 	return state;
 }

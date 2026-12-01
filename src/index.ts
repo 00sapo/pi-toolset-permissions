@@ -2,19 +2,19 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createBashTool, createPowerShellTool } from "@earendil-works/pi-coding-agent";
+
 import { evaluateCall } from "./gate.ts";
 import { Approvals } from "./approval.ts";
-import { wrapBash } from "./sandboxes.ts";
+
 import { MAX_TOOLSETS, StateStore } from "./state.ts";
 import { registerPermissionsTool } from "./tool.ts";
 import { statusLine } from "./status.ts";
 import type { Toolset } from "./types.ts";
 import { openPermissions } from "./ui.ts";
-import { install } from "./isolated.ts";
+
 import { reportPrompts, suppressPrompts } from "./notify.ts";
-import { layersEnabled, platformPolicy } from "./platform.ts";
-import { permissionReason, relayedReason } from "./reason.ts";
+
+import { permissionReason } from "./reason.ts";
 import {
 	claimSession,
 	dropChild,
@@ -120,7 +120,6 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 		return true;
 	};
 
-
 	try {
 		const store = new StateStore();
 		const approvals = new Approvals();
@@ -138,7 +137,7 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 		const publish = (ctx: ExtensionContext): void => {
 			try {
 				// Dim, so the footer never competes with the conversation.
-				ctx.ui.setStatus("permissions", ctx.ui.theme.fg("dim", statusLine(store.get(), "bash")));
+				ctx.ui.setStatus("permissions", ctx.ui.theme.fg("dim", statusLine(store.get())));
 			} catch {
 				// The footer is cosmetic. Never fail a handler for it.
 			}
@@ -157,64 +156,13 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 
 		registerPermissionsTool(pi, store, publish, approvals);
 
-		// The store must know its session before any executor starts, because the isolated
-		// installer registers its own start handler and may launch a child immediately.
+		// Bind permission state to this session before the first call.
 		pi.on("session_start", (_event, ctx) => {
 			store.bindSession(sessionIdOf(ctx));
 		});
 
-		const isolated = platformPolicy().plan === "isolated";
-		if (isolated) install(pi, { registerPermissionsCommand: true, store, approvals, approve: (event, ctx) => gateCall(event, ctx, relayedReason(event)) });
-		if (!isolated) {
-		// Bash is one tool. When a sandbox is on, run the command inside the OS boundary.
-		const bashDefinition = createBashTool(process.cwd());
-		pi.registerTool({
-			...bashDefinition,
-			promptSnippet: "Execute bash commands (ls, grep, find, etc.)",
-			promptGuidelines: [
-				"You can inspect PI_* environment variables for current model and session details.",
-			],
-			async execute(toolCallId, params, signal, onUpdate, ctx) {
-				const plan = wrapBash(params.command, store.get(), undefined, ctx.cwd);
-				if (plan !== null && "error" in plan) {
-					return {
-						content: [{ type: "text", text: plan.error }],
-						details: {},
-						isError: true,
-					};
-				}
-				const tool = createBashTool(
-					ctx.cwd,
-					plan === null ? {} : { spawnHook: (input) => ({ ...input, command: plan.command }) },
-				);
-				return tool.execute(toolCallId, params, signal, onUpdate);
-			},
-		});
-
-		// Native Windows has no sandbox backend. Cover the PowerShell tool too, so a
-		// sandbox never runs a shell command unsandboxed.
-		if (process.platform === "win32") {
-			const powershellDefinition = createPowerShellTool(process.cwd());
-			pi.registerTool({
-				...powershellDefinition,
-				promptSnippet: "Execute PowerShell commands",
-				async execute(toolCallId, params, signal, onUpdate, ctx) {
-					const plan = wrapBash(params.command, store.get(), undefined, ctx.cwd);
-					if (plan !== null && "error" in plan) {
-						return {
-							content: [{ type: "text", text: plan.error }],
-							details: {},
-							isError: true,
-						};
-					}
-					const tool = createPowerShellTool(ctx.cwd);
-					return tool.execute(toolCallId, params, signal, onUpdate);
-				},
-			});
-		}
-
 		pi.registerCommand("permissions", {
-			description: "Tool permissions, scope, and sandboxes",
+			description: "Tool permissions and path scope",
 			handler: async (_args, ctx) => {
 				// The pattern screen shows the tool names that each pattern matches.
 				let toolNames: string[] = [];
@@ -225,14 +173,12 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 				}
 				try {
 					// The user opened this screen, so it is not a question for the user.
-					await suppressPrompts(() => openPermissions(store, ctx, toolNames, "bash"));
+					await suppressPrompts(() => openPermissions(store, ctx, toolNames));
 				} catch (error) {
 					if (ctx.hasUI) ctx.ui.notify(`The permissions screen failed: ${messageOf(error)}`, "error");
 				}
 			},
 		});
-
-		}
 
 		async function gateCall(event: any, ctx: ExtensionContext, forwardedReason?: string) {
 			// Another copy of this extension already gates this session.
@@ -322,17 +268,6 @@ export default function permissionsExtension(pi: ExtensionAPI): void {
 				}));
 			} else {
 				dropForwarder(sessionId);
-			}
-			const policy = platformPolicy();
-			// Windows has no backend, so a saved layer must not keep blocking every shell call.
-			if (!layersEnabled(policy)) {
-				const layers = store.get().sandboxes;
-				if (layers.filesystem !== "off" || layers.no_network) {
-					store.update((current) => ({ ...current, sandboxes: { filesystem: "off", no_network: false } }));
-					if (ctx.hasUI) ctx.ui.notify(policy.reason ?? "The sandbox is disabled here.", "warning");
-				}
-				publish(ctx);
-				return;
 			}
 
 			publish(ctx);

@@ -79,6 +79,6 @@ export function evaluateCall(
 		};
 	}
 
-	// Bash is one tool. The sandboxes run it inside the OS boundary.
+	// Commands are gated as tools, not parsed or isolated.
 	return { block: false };
 }

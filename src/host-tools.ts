@@ -25,7 +25,7 @@ function result(text: string, details: Record<string, unknown>, isError = false)
 	};
 }
 
-/** Separate entry point: removing a sandbox exception keeps the normal executor routing. */
+/** Host Git and SSH tools, gated by toolset permissions. */
 export default function hostTools(pi: ExtensionAPI): void {
 	// Never share process handles between independent SDK sessions. A session owns
 	// its runner until shutdown/reload; calls do not create any background resource.
@@ -40,7 +40,7 @@ export default function hostTools(pi: ExtensionAPI): void {
 		description: "Run git, gh, or tea with direct arguments and inherited credentials; git is the default. No local shell expansion. "
 			+ "This tool does not grant consent: obtain explicit user approval before commits, pushes, destructive Git operations or issue changes; show exact issue text before publication. "
 			+ "Never request credential output. Host aliases, hooks, helpers and forge extensions can execute local commands. "
-			+ "Capture is limited to 1 MiB; displayed output to 2000 lines or 50 KB. Unsandboxed by default on new configurations; saved exceptions still apply.",
+			+ "Capture is limited to 1 MiB; displayed output to 2000 lines or 50 KB. Runs on the host.",
 		parameters: { type: "object", properties: { program: { type: "string", enum: ["git", "gh", "tea"], description: "Default: git." }, args: argv, cwd, timeout }, required: ["args"], additionalProperties: false },
 		async execute(_id, params: any, signal, _update, ctx) {
 			const response = await runGit(pi.exec.bind(pi), params, ctx.cwd, signal);
@@ -56,7 +56,7 @@ export default function hostTools(pi: ExtensionAPI): void {
 			+ "action run waits (default 60s); start returns a managed process ID, not proof of connection or a bound port. Use status/list for bounded output and stop to close it. "
 			+ "No interactive terminal or password prompts; no daemonization or control of unrelated SSH masters. Connections close on session shutdown/reload. "
 			+ "Remote command arguments use the remote SSH shell semantics. Configured ProxyCommand and other helpers can execute local commands. "
-			+ "Never request credentials or weaken host-key checking. Unsandboxed by default on new configurations; saved exceptions still apply. Capture per process is 1 MiB; displayed output 2000 lines or 50 KB.",
+			+ "Never request credentials or weaken host-key checking. Runs on the host. Capture per process is 1 MiB; displayed output 2000 lines or 50 KB.",
 		parameters: { type: "object", properties: {
 			action: { type: "string", enum: ["run", "start", "list", "status", "stop"], description: "Default run. start manages a background connection until stopped, timeout or session shutdown." },
 			args: argv, id: { type: "string", description: "Process ID returned by start; required for status/stop." }, cwd, timeout,
